@@ -24,6 +24,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -59,15 +60,21 @@ public class NetworkManagerImpl implements NetworkManager
 	public static Logger logger=LogManager.getLogger(NetworkManagerImpl.class);
 	
 	private Management transportManagement;
-	private ConcurrentHashMap<String, DiameterLink> links = new ConcurrentHashMap<String, DiameterLink>();
-	private ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>>> hostsMap = new ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>>>();
-	private ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>> realmsMap = new ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>>();
+	//For round robin off: sorted by link id, the link id gives the selection order
+	private ConcurrentSkipListMap<String, DiameterLink> links = new ConcurrentSkipListMap<String, DiameterLink>();
+	private ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>>> hostsMap = new ConcurrentHashMap<String, ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>>>();
+	private ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>> realmsMap = new ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>>();
 	
 	private ConcurrentHashMap<String, NetworkListener> genericListeners = new ConcurrentHashMap<String, NetworkListener>();
 	private DiameterStack stack;
 	private Long idleTimeout, responseTimeout, reconnectTimeout;
 	
 	private AtomicInteger wheel=new AtomicInteger(0);
+	
+	//Round robin load sharing flag
+	private volatile boolean roundRobinEnabled = true;
+	//Fallback to realm routing on unknown host flag
+	private volatile boolean fallbackToRealmOnUnknownHost = false;
 	
 	public NetworkManagerImpl(DiameterStack stack, Integer workerThreads, Long idleTimeout, Long responseTimeout, Long reconnectTimeout) throws Exception
 	{
@@ -164,20 +171,20 @@ public class NetworkManagerImpl implements NetworkManager
 		if(logger.isDebugEnabled())
 			logger.debug("Adding link " + linkId + " for realm " + destinationRealm + ",host " + destinationHost + ",on local port " + localPort);
 			
-		ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>> realmMap = hostsMap.get(destinationRealm);
+		ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>> realmMap = hostsMap.get(destinationRealm);
 		if(realmMap==null)
 		{
-			realmMap = new ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>>();
-			ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>> oldMap = hostsMap.putIfAbsent(destinationRealm, realmMap);
+			realmMap = new ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>>();
+			ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>> oldMap = hostsMap.putIfAbsent(destinationRealm, realmMap);
 			if(oldMap!=null)
 				realmMap = oldMap;
 		}
 		
-		ConcurrentHashMap<String, DiameterLink> hostMap = realmMap.get(destinationHost);
+		ConcurrentSkipListMap<String, DiameterLink> hostMap = realmMap.get(destinationHost);
 		if(hostMap==null)
 		{
-			hostMap = new ConcurrentHashMap<String, DiameterLink>();
-			ConcurrentHashMap<String, DiameterLink> oldMap = realmMap.putIfAbsent(destinationHost, hostMap);
+			hostMap = new ConcurrentSkipListMap<String, DiameterLink>();
+			ConcurrentSkipListMap<String, DiameterLink> oldMap = realmMap.putIfAbsent(destinationHost, hostMap);
 			if(oldMap!=null)
 				hostMap = oldMap;
 		}
@@ -187,8 +194,8 @@ public class NetworkManagerImpl implements NetworkManager
 		hostMap = realmsMap.get(destinationRealm);
 		if(hostMap==null)
 		{
-			hostMap = new ConcurrentHashMap<String, DiameterLink>();
-			ConcurrentHashMap<String, DiameterLink> oldMap = realmsMap.putIfAbsent(destinationRealm, hostMap);
+			hostMap = new ConcurrentSkipListMap<String, DiameterLink>();
+			ConcurrentSkipListMap<String, DiameterLink> oldMap = realmsMap.putIfAbsent(destinationRealm, hostMap);
 			if(oldMap!=null)
 				hostMap = oldMap;
 		}
@@ -339,8 +346,8 @@ public class NetworkManagerImpl implements NetworkManager
 			if(logger.isDebugEnabled())
 				logger.debug("Destination host is null,looking for link for link for realm " + destinationRealm + ",for message " + message.getClass().getName());
 			
-			ConcurrentHashMap<String, DiameterLink> innerMap = realmsMap.get(destinationRealm);
-			if(innerMap==null || innerMap.size()==0)
+			ConcurrentSkipListMap<String, DiameterLink> innerMap = realmsMap.get(destinationRealm);
+			if(innerMap==null || innerMap.isEmpty())
 			{
 				if(logger.isDebugEnabled())
 					logger.debug("Got no map for realm  " + destinationRealm + ",for message:" + message.getClass().getCanonicalName());
@@ -381,8 +388,8 @@ public class NetworkManagerImpl implements NetworkManager
 			if(logger.isDebugEnabled())
 				logger.debug("Destination host is not null looking for link for realm " + destinationRealm + ",host " + destinationHost + ",for message " + message.getClass().getName());
 			
-			ConcurrentHashMap<String, ConcurrentHashMap<String, DiameterLink>> realmMap = hostsMap.get(destinationRealm);
-			if(realmMap==null || realmMap.size()==0)
+			ConcurrentHashMap<String, ConcurrentSkipListMap<String, DiameterLink>> realmMap = hostsMap.get(destinationRealm);
+			if(realmMap==null || realmMap.isEmpty())
 			{
 				if(logger.isDebugEnabled())
 					logger.debug("Got no host map for realm  " + destinationRealm + ",for message:" + message.getClass().getCanonicalName());
@@ -391,8 +398,17 @@ public class NetworkManagerImpl implements NetworkManager
 			}
 			else
 			{
-				ConcurrentHashMap<String, DiameterLink> innerMap = realmMap.get(destinationHost);
-				if(innerMap==null || innerMap.size()==0)
+				ConcurrentSkipListMap<String, DiameterLink> innerMap = realmMap.get(destinationHost);
+				if((innerMap==null || innerMap.isEmpty()) && fallbackToRealmOnUnknownHost)
+				{
+					//For fallback to realm: no links are defined for this host, route on the realm
+					if(logger.isDebugEnabled())
+						logger.debug("Fallback to realm: no links for host " + destinationHost + ", routing on realm " + destinationRealm + ",for message:" + message.getClass().getCanonicalName());
+					
+					innerMap = realmsMap.get(destinationRealm);
+				}
+				
+				if(innerMap==null || innerMap.isEmpty())
 				{
 					if(logger.isDebugEnabled())
 						logger.debug("Got no links for realm  " + destinationRealm + ",host " + destinationHost + ",for message:" + message.getClass().getCanonicalName());
@@ -461,9 +477,11 @@ public class NetworkManagerImpl implements NetworkManager
 		genericListeners.remove(listenerId);
 	}
 	
-	private DiameterLink chooseRandomLink(DiameterMessage message, ConcurrentHashMap<String,DiameterLink> links, String destinationRealm) throws DiameterException
+	private DiameterLink chooseRandomLink(DiameterMessage message, ConcurrentSkipListMap<String,DiameterLink> links, String destinationRealm) throws DiameterException
 	{
-		if(links.size()==0)
+		//size() of a skip list walks all its entries, take it once
+		int linksCount=links.size();
+		if(linksCount==0)
 		{
 			if(logger.isDebugEnabled())
 				logger.debug("There are no links in map for realm " + destinationRealm + ",for message " + message.getClass().getName());
@@ -472,7 +490,10 @@ public class NetworkManagerImpl implements NetworkManager
 		}
     	
     	Iterator<DiameterLink> iterator=links.values().iterator();
-    	int startEntry=wheel.incrementAndGet()%links.size();
+    	//For round robin off: always start from the first link by link id, the next ones only when it can not send
+    	int startEntry=0;
+    	if(roundRobinEnabled)
+        	startEntry=wheel.incrementAndGet()%links.size();
     	while(startEntry>0)
     	{
     		if(iterator.hasNext())
@@ -482,7 +503,7 @@ public class NetworkManagerImpl implements NetworkManager
     		}
     		else
     		{
-    			if(links.size()==0)
+    			if(links.isEmpty())
     			{
     				if(logger.isDebugEnabled())
     					logger.debug("There are no links in map for realm " + destinationRealm + ",for message " + message.getClass().getName());
@@ -495,7 +516,7 @@ public class NetworkManagerImpl implements NetworkManager
     		}
     	}
     	
-    	int retries=links.size();
+    	int retries=linksCount;
     	while(retries>0)
     	{
     		if(iterator.hasNext())
@@ -513,7 +534,7 @@ public class NetworkManagerImpl implements NetworkManager
     		}
     		else
     		{
-    			if(links.size()==0)
+    			if(links.isEmpty())
             	{
     				if(logger.isDebugEnabled())
     					logger.debug("There are no connected links in map for realm " + destinationRealm + ",for message " + message.getClass().getName());
@@ -532,5 +553,29 @@ public class NetworkManagerImpl implements NetworkManager
 	public List<DiameterLink> getAllLinks()
 	{
 		return new ArrayList<DiameterLink>(links.values());
+	}
+
+	@Override
+	public Boolean getRoundRobinEnabled()
+	{
+		return roundRobinEnabled;
+	}
+
+	@Override
+	public void setRoundRobinEnabled(Boolean roundRobinEnabled)
+	{
+		this.roundRobinEnabled = roundRobinEnabled==null || roundRobinEnabled;
+	}
+
+	@Override
+	public Boolean getFallbackToRealmOnUnknownHost()
+	{
+		return fallbackToRealmOnUnknownHost;
+	}
+
+	@Override
+	public void setFallbackToRealmOnUnknownHost(Boolean fallbackToRealmOnUnknownHost)
+	{
+		this.fallbackToRealmOnUnknownHost = fallbackToRealmOnUnknownHost!=null && fallbackToRealmOnUnknownHost;
 	}
 }
