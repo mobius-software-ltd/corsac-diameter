@@ -30,6 +30,18 @@ import com.mobius.software.telco.protocols.diameter.primitives.common.VendorSpec
 
 /**
 *
+* <li><b>RoundRobinEnabled = [true|false]</b>
+* <br/>
+* Default is <i>true</i>. On false, will route over the first link by link id that can send the message,
+* the next ones only while it can not
+* </li>
+*
+* <li><b>FallbackToRealmOnUnknownHost = [true|false]</b>
+* <br/>
+* Default is <i>false</i>. On true, in case no links are defined for the destination host,
+* will route on the destination realm
+* </li>
+*
 * @author yulian oifa
 *
 */
@@ -62,4 +74,12 @@ public interface NetworkManager
 	void sendRequest(DiameterRequest message,AsyncCallback callback);
 	
 	void sendAnswer(DiameterAnswer message, String destinationHost, String destinationRealm, AsyncCallback callback);
+
+	Boolean getRoundRobinEnabled();
+
+	void setRoundRobinEnabled(Boolean roundRobinEnabled);
+
+	Boolean getFallbackToRealmOnUnknownHost();
+
+	void setFallbackToRealmOnUnknownHost(Boolean fallbackToRealmOnUnknownHost);
 }
