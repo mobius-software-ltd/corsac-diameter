@@ -1293,7 +1293,7 @@ public class DiameterLinkImpl implements DiameterLink, AssociationListener
 	@Override
 	public void resetReconnectTimer()
 	{
-		if(isServer!=null && isServer)
+		if(isServer!=null && !isServer)
 		{
 			reconnectTimer.startTimer(reconnectTimeout, null);
 			stack.getWorkerPool().getPeriodicQueue().store(reconnectTimer.getRealTimestamp(), reconnectTimer);
