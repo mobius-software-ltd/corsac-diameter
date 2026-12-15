@@ -578,16 +578,20 @@ public class MessageProcessingTask extends RunnableTask
 								logger.debug(String.format("No provider has been found for message %s on link=%s", message.getClass().getCanonicalName(), link.getID()));
 							}
 							
-							try
+							// without a package the error is already sent
+							if(packageName != null)
 							{
-								DiameterException exception = new DiameterException("Application has not been found locally", null, ResultCodes.DIAMETER_APPLICATION_UNSUPPORTED, null);
-								exception.setPartialMessage(message);
-								link.sendError(exception);
+								try
+								{
+									DiameterException exception = new DiameterException("Application has not been found locally", null, ResultCodes.DIAMETER_APPLICATION_UNSUPPORTED, null);
+									exception.setPartialMessage(message);
+									link.sendError(exception);
+								}
+								catch(DiameterException ex2)
+								{
+									logger.warn("An error occured while sending error for incoming message " + ex2.getMessage() + " from " + association, ex2);						
+								}								
 							}
-							catch(DiameterException ex2)
-							{
-								logger.warn("An error occured while sending error for incoming message " + ex2.getMessage() + " from " + association, ex2);						
-							}								
 						}	
 						else
 						{

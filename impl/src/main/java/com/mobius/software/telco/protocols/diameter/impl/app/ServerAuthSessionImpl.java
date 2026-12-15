@@ -177,6 +177,7 @@ public class ServerAuthSessionImpl<R1 extends DiameterRequest,A1 extends Diamete
 					}
 				}
 				
+				setLastSentRequest(request);
 				requestSent(false, request, callback);
 				provider.getStack().sendRequest(request, callback);
 			}
